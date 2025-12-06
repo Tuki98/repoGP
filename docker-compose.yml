@@ -1,0 +1,59 @@
+version: '3.8'
+
+services:
+  backend:
+    build: .
+    container_name: grp-inventory-backend
+    command: gunicorn -c gunicorn.conf.py app:app
+    ports:
+      - "5000:5000"
+    environment:
+      - DATABASE_URL=postgresql://grp:grp_secure_password@db:5432/grp_inventory
+      - SESSION_SECRET=your-super-secure-secret-key-change-in-production
+      - FLASK_ENV=production
+      - REDIS_URL=redis://redis:6379/0
+      - CORS_ORIGINS=*
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  db:
+    image: postgres:15-alpine
+    container_name: grp-inventory-db
+    environment:
+      POSTGRES_DB: grp_inventory
+      POSTGRES_USER: grp
+      POSTGRES_PASSWORD: grp_secure_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U grp -d grp_inventory"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: grp-inventory-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+
+volumes:
+  postgres_data:
+  redis_data:
