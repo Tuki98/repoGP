@@ -1,0 +1,190 @@
+DESARROLLA SOLO EL BACKEND completo del Sistema de Inventario Web GRP (SRS v3.0) OPTIMIZADO para VPS 4GB/2vCPU con 50 usuarios concurrentes.
+
+🛠️ STACK EXACTO (BACKEND SOLO):
+text
+Python 3.11 + Flask 3.0 + SQLAlchemy 2.0 + Flask-JWT-Extended 4.6
+Gunicorn (4 workers + 2 threads) + PostgreSQL 15 + Redis 7 (cache)
+pandas + openpyxl (Excel) + reportlab (PDF) + qrcode[cli]
+CORS para frontend externo (Vercel/Netlify)
+Dockerizado para VPS DigitalOcean $24/mes (2vCPU/4GB)
+🗄️ BASE DE DATOS - 10 TABLAS CRÍTICAS (SQLAlchemy models):
+python
+# 1. item_masters
+class ItemMaster(Base):
+    id, sku (unique), size, length, species, category, standard_pieces
+
+# 2. bundles ★CRÍTICO★
+class Bundle(Base):
+    lot_id (unique, index), item_master_id, owned_by, location, 
+    status, real_pieces, transformation_history (JSON)
+
+# 3. process_flows (transformaciones IN/OUT)
+class ProcessFlow(Base):
+    from_lot_id, to_lot_id, type (TREAT|BW_TAP|BW_PAT|...), pieces_in, pieces_out
+
+# 4. internal_credits ★MULTI-PROPIEDAD★
+class InternalCredit(Base):
+    debtor_location, creditor_owned_by, amount, lot_ids (JSON), status, approved_by
+
+# 5. users (RBAC)
+class User(Base):
+    username, email, password_hash, role (ADMIN|OFFICE|OPERATOR|YARDMAN|CLIENT)
+
+# + sales_orders, locations, audit_log, loose_pieces, label_reprints, manifests
+🔐 JWT + RBAC MIDDLEWARE:
+python
+@auth.requires_role('ADMIN')
+@auth.requires_third_party_approval()
+def approve_third_party_sale():
+    pass
+🌐 API ENDPOINTS (20 endpoints prioritarios):
+text
+AUTH:
+POST /api/auth/register  # admin crea users con roles
+POST /api/auth/login     # JWT token 24h
+
+BUNDLES:
+GET  /api/bundles        # ?owned_by=GRP&location=LCP&status=TREATED
+POST /api/bundles        # {lot_id, item_master_id, owned_by, location}
+GET  /api/bundles/<lot_id>  # + historial transformaciones
+PUT  /api/bundles/<lot_id>/transfer  # cambia SOLO location
+
+TRANSFORMACIONES:
+POST /api/transformations  # {from_lot_id, to_lot_id, type: "TREAT"}
+POST /api/bundles/<lot_id>/split
+POST /api/bundles/merge
+
+VENTAS ★CRÍTICO★:
+POST /api/sales-orders     # AUTO-detecta third_party (owned_by≠location)
+POST /api/sales-orders/<id>/approve  # genera internal_credit
+GET  /api/internal-credits # ?status=pending
+
+REPORTES:
+GET  /api/reports/sales?seller=LCP&from=2025-12-01&to=2025-12-31
+GET  /api/reports/credits?status=pending  # Excel/PDF download
+GET  /api/reports/bundle/<lot_id>/trace  # trazabilidad completa
+
+OTROS:
+POST /api/labels/<lot_id>/reprint  # SOLO ADMIN
+GET  /api/locations
+GET  /api/stats/dashboard  # cards: stock GRP, créditos pendientes
+⚙️ VALIDACIONES CRÍTICAS (middleware + serializers):
+python
+# 1. Lot_ID único global
+if Bundle.query.filter_by(lot_id=data.lot_id).first():
+    raise ValidationError("Lot_ID exists")
+
+# 2. Third-party detection
+if bundle.owned_by != bundle.location:
+    order.is_third_party = True
+    order.requires_approval = True
+
+# 3. Transform sequence
+if type == "BW_PAT" and bundle.category != "TFP":
+    raise ValidationError("BW_PAT requires TREATED first")
+
+# 4. SPLIT balance
+if sum(to_pieces) != from_pieces:
+    raise ValidationError("Pieces OUT != IN")
+🚀 GUNICORN OPTIMIZADO (50 usuarios):
+bash
+# requirements.txt → gunicorn[gevent]==22.0.0
+gunicorn -w 4 --threads 2 --worker-class gthread \
+  --max-requests 1000 --max-requests-jitter 100 \
+  -b 0.0.0.0:5000 app:app
+🗄️ SEED DATA (15 registros de prueba):
+python
+# python seed.py
+users = [
+    {"admin@test.com", "admin123", "ADMIN"},
+    {"operator@test.com", "op123", "OPERATOR"}
+]
+
+bundles = [
+    {"lot_id": "GRP001", "owned_by": "GRP", "location": "GRP_SEBREE", "pieces": 280},
+    {"lot_id": "GRP002", "owned_by": "GRP", "location": "LCP", "pieces": 200}  # third-party test
+]
+📁 ESTRUCTURA REPO REPLIT:
+text
+grp-inventory-backend/
+├── app.py                 # Flask app principal
+├── models.py             # SQLAlchemy 10 models
+├── routes/
+│   ├── auth.py
+│   ├── bundles.py
+│   ├── sales.py
+│   ├── reports.py
+│   └── transformations.py
+├── middleware.py         # JWT + RBAC
+├── utils/
+│   ├── reports.py       # pandas Excel/PDF
+│   └── validators.py
+├── config.py            # dev/prod
+├── requirements.txt
+├── seed.py
+├── Dockerfile
+├── docker-compose.yml   # postgres + redis
+└── gunicorn.conf.py
+🐳 DOCKER VPS ($24/mes DigitalOcean):
+text
+# docker-compose.yml
+services:
+  backend:
+    build: .
+    command: gunicorn -c gunicorn.conf.py app:app
+    ports: ["5000:5000"]
+    environment:
+      - DATABASE_URL=postgresql://grp:pass@db:5432/grp_inventory
+    depends_on: [db, redis]
+
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: grp_inventory
+      POSTGRES_USER: grp
+    volumes: [postgres_data:/var/lib/postgresql/data]
+
+  redis:
+    image: redis:7-alpine
+📊 REPORTES (pandas + openpyxl):
+python
+@app.route('/api/reports/sales')
+def sales_report():
+    df = pd.read_sql(sales_query, db.engine)
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        df.to_excel(writer, 'Ventas')
+    return Response(output.getvalue(), mimetype='application/vnd.ms-excel')
+🎯 TESTING ENDPOINTS (Postman):
+text
+1. POST /api/auth/login → {"token": "..."}
+2. POST /api/bundles → lot_id="GRP999" (200 OK)
+3. POST /api/sales-orders → owned_by=GRP+location=LCP → 403 (needs approval)
+4. POST /api/sales-orders/1/approve → 200 + internal_credit created
+5. GET /api/reports/credits → Excel download
+📋 REQUIREMENTS.TXT EXACTO:
+text
+Flask==3.0.0
+Flask-SQLAlchemy==3.1.1
+Flask-JWT-Extended==4.6.0
+Flask-CORS==4.0.0
+SQLAlchemy==2.0.23
+psycopg2-binary==2.9.9
+pandas==2.1.4
+openpyxl==3.1.2
+reportlab==4.0.7
+qrcode[pil]==7.4.2
+gunicorn[gevent]==22.0.0
+python-dotenv==1.0.0
+alembic==1.13.1
+✅ ENTREGABLES ESPERADOS:
+✅ [ ] Flask app con 20 endpoints JWT protegidos
+✅ [ ] 10 SQLAlchemy models + migraciones
+✅ [ ] Third-party sales + créditos automáticos
+✅ [ ] Reportes Excel/PDF funcionales
+✅ [ ] Gunicorn config para 50 usuarios
+✅ [ ] Docker compose (postgres+redis)
+✅ [ ] Seed data + Postman collection
+✅ [ ] README deploy VPS DigitalOcean $24/mes
+
+¡GENERA EL BACKEND COMPLETO FUNCIONAL PARA VPS AHORA!
